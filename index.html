@@ -1,0 +1,646 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Notes Tree | Modern Notes Manager</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    colors: {
+                        brand: { 400: '#818cf8', 500: '#6366f1', 600: '#4f46e5' },
+                        dark: { 800: '#1e1e24', 900: '#131316' }
+                    }
+                }
+            }
+        }
+    </script>
+
+    <!-- D3.js & LocalForage -->
+    <script src="https://d3js.org/d3.v7.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/localforage/1.10.0/localforage.min.js"></script>
+    
+    <!-- Phosphor Icons -->
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; overflow: hidden; }
+        .node circle { stroke: #6366f1; stroke-width: 2px; transition: all 0.3s ease; cursor: pointer; }
+        .node:hover circle { fill: #6366f1 !important; transform: scale(1.1); }
+        .node text { pointer-events: none; font-weight: 500; }
+        .node.locked { cursor: not-allowed; }
+        .node.locked circle { opacity: 0.8; }
+        .node.locked:hover circle { fill: none !important; }
+        .link { stroke-opacity: 0.6; stroke-linecap: round; }
+        
+        /* Custom Scrollbar */
+        ::-webkit-scrollbar { width: 8px; }
+        ::-webkit-scrollbar-track { background: transparent; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        .dark ::-webkit-scrollbar-thumb { background: #475569; }
+
+        .drop-zone { border: 2px dashed #6366f1; transition: all 0.2s; }
+        .drop-zone.dragover { background: rgba(99, 102, 241, 0.1); border-color: #4f46e5; transform: scale(1.02); }
+        
+        #pdf-viewer-container { transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1); }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-900 dark:bg-dark-900 dark:text-slate-100 transition-colors duration-300 h-screen flex flex-col">
+
+    <!-- Header -->
+    <header class="h-16 border-b border-slate-200 dark:border-slate-800 bg-white/80 dark:bg-dark-800/80 backdrop-blur-md flex items-center justify-between px-6 z-10 shrink-0">
+        <div class="flex items-center gap-3">
+            <i class="ph ph-graph text-2xl text-brand-500"></i>
+            <h1 class="text-xl font-bold tracking-tight">Notes Tree</h1>
+        </div>
+        
+        <div class="flex items-center gap-4 w-1/3">
+            <div class="relative w-full">
+                <i class="ph ph-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-slate-400"></i>
+                <input type="text" id="searchInput" placeholder="Search notes... (Press '/')" class="w-full bg-slate-100 dark:bg-slate-800 border-none rounded-full py-2 pl-10 pr-4 text-sm focus:ring-2 focus:ring-brand-500 outline-none transition-all">
+            </div>
+        </div>
+
+        <div class="flex items-center gap-3">
+            <button id="lockNodesBtn" class="bg-slate-200 dark:bg-slate-700 hover:bg-slate-300 dark:hover:bg-slate-600 text-slate-700 dark:text-slate-200 px-3 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 shadow-sm" title="Toggle node lock">
+                <i class="ph ph-lock text-lg"></i> <span id="lockBtnText">Locked</span>
+            </button>
+            <button id="addRootBtn" class="bg-brand-500 hover:bg-brand-600 text-white px-4 py-2 rounded-lg text-sm font-medium transition-colors flex items-center gap-2 shadow-sm">
+                <i class="ph ph-plus"></i> New Root Note
+            </button>
+            <button id="themeToggle" class="p-2 rounded-lg hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors">
+                <i class="ph ph-moon text-xl dark:hidden"></i>
+                <i class="ph ph-sun text-xl hidden dark:block"></i>
+            </button>
+        </div>
+    </header>
+
+    <!-- Main Workspace -->
+    <main class="flex-1 relative flex overflow-hidden">
+        
+        <!-- Mind Map Canvas -->
+        <div id="canvas-container" class="flex-1 h-full w-full relative cursor-grab active:cursor-grabbing">
+            <svg id="mindmap" class="w-full h-full"></svg>
+            
+            <!-- Controls Overlay -->
+            <div class="absolute bottom-6 left-6 flex flex-col gap-2">
+                <button id="zoomIn" class="p-2 bg-white dark:bg-dark-800 rounded-lg shadow-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"><i class="ph ph-magnifying-glass-plus text-lg"></i></button>
+                <button id="zoomOut" class="p-2 bg-white dark:bg-dark-800 rounded-lg shadow-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"><i class="ph ph-magnifying-glass-minus text-lg"></i></button>
+                <button id="zoomFit" class="p-2 bg-white dark:bg-dark-800 rounded-lg shadow-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors"><i class="ph ph-corners-out text-lg"></i></button>
+            </div>
+        </div>
+
+        <!-- Side Panel (Node Details & PDF Viewer) -->
+        <div id="side-panel" class="w-0 opacity-0 border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-dark-800 flex flex-col transition-all duration-300 ease-in-out z-20 shadow-2xl relative">
+            <button id="closePanelBtn" class="absolute top-4 left-4 p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-700 text-slate-500 transition-colors z-30">
+                <i class="ph ph-x text-lg"></i>
+            </button>
+
+            <div class="p-6 pt-12 border-b border-slate-200 dark:border-slate-700 shrink-0">
+                <input type="text" id="nodeTitleInput" class="text-2xl font-bold bg-transparent border-none outline-none w-full focus:ring-0 mb-4 dark:text-white" placeholder="Note Title">
+                
+                <div class="flex gap-2">
+                    <button id="addChildBtn" class="flex-1 bg-slate-100 dark:bg-slate-700 hover:bg-slate-200 dark:hover:bg-slate-600 px-3 py-2 rounded-lg text-sm font-medium transition-colors flex items-center justify-center gap-2">
+                        <i class="ph ph-git-merge"></i> Add Child
+                    </button>
+                    <button id="deleteNodeBtn" class="px-3 py-2 rounded-lg text-sm font-medium text-red-500 hover:bg-red-50 dark:hover:bg-red-500/10 transition-colors flex items-center justify-center">
+                        <i class="ph ph-trash"></i>
+                    </button>
+                </div>
+            </div>
+
+            <!-- PDF Area -->
+            <div class="flex-1 overflow-hidden flex flex-col relative bg-slate-50 dark:bg-dark-900">
+                
+                <!-- Upload State -->
+                <div id="upload-state" class="absolute inset-0 p-6 flex flex-col items-center justify-center gap-4 bg-slate-50 dark:bg-dark-900 z-10">
+                    <div id="dropZone" class="w-full max-w-sm drop-zone rounded-2xl p-8 flex flex-col items-center text-center cursor-pointer bg-white dark:bg-dark-800">
+                        <div class="w-16 h-16 rounded-full bg-brand-500/10 flex items-center justify-center mb-4">
+                            <i class="ph ph-file-pdf text-3xl text-brand-500"></i>
+                        </div>
+                        <h3 class="font-semibold mb-1">Attach a PDF</h3>
+                        <p class="text-sm text-slate-500 dark:text-slate-400 mb-4">Drag and drop, or click to browse</p>
+                        <input type="file" id="fileInput" accept="application/pdf" class="hidden">
+                        <button class="bg-brand-500 text-white px-4 py-2 rounded-lg text-sm font-medium hover:bg-brand-600 transition-colors">Select File</button>
+                    </div>
+                </div>
+
+                <!-- Viewer State -->
+                <div id="viewer-state" class="absolute inset-0 hidden flex-col z-20 bg-white dark:bg-dark-800">
+                    <div class="h-10 border-b border-slate-200 dark:border-slate-700 flex items-center justify-between px-4 bg-slate-50 dark:bg-dark-800 shrink-0">
+                        <span id="pdfName" class="text-xs font-medium text-slate-500 truncate max-w-[200px]">document.pdf</span>
+                        <button id="removePdfBtn" class="text-xs text-red-500 hover:text-red-600 font-medium">Remove PDF</button>
+                    </div>
+                    <iframe id="pdfIframe" class="w-full flex-1 border-none bg-slate-100 dark:bg-slate-900"></iframe>
+                </div>
+
+            </div>
+        </div>
+    </main>
+
+    <script>
+        // --- Constants & Stores ---
+        const DB_NODES = 'notes_nodes';
+        const DB_LINKS = 'notes_links';
+        const DB_FILES = 'notes_files'; // IndexedDB via LocalForage
+        
+        let nodes = [];
+        let links = [];
+        let activeNode = null;
+        let pdfObjectUrl = null;
+        let nodesLocked = true; // Nodes locked by default for stability
+
+        // D3 State
+        let simulation, svg, g, linkElements, nodeElements, textElements, zoomBehavior;
+        const width = window.innerWidth;
+        const height = window.innerHeight - 64;
+
+        // DOM Elements
+        const $ = id => document.getElementById(id);
+        const sidePanel = $('side-panel');
+        const nodeTitleInput = $('nodeTitleInput');
+        const uploadState = $('upload-state');
+        const viewerState = $('viewer-state');
+        const pdfIframe = $('pdfIframe');
+        const dropZone = $('dropZone');
+        const fileInput = $('fileInput');
+
+        // --- Initialization ---
+        async function init() {
+            setupTheme();
+            setupKeyboardShortcuts();
+            
+            // Load Data
+            nodes = (await localforage.getItem(DB_NODES)) || [{ id: 'root', name: 'Master Plan', hasPdf: false }];
+            links = (await localforage.getItem(DB_LINKS)) || [];
+            
+            initD3();
+            setupEventListeners();
+        }
+
+        // --- Data Persistence ---
+        async function saveData() {
+            await localforage.setItem(DB_NODES, nodes);
+            await localforage.setItem(DB_LINKS, links);
+        }
+
+        // --- D3 Graph Initialization ---
+        function initD3() {
+            svg = d3.select("#mindmap");
+            g = svg.append("g");
+
+            zoomBehavior = d3.zoom()
+                .scaleExtent([0.1, 4])
+                .on("zoom", (event) => g.attr("transform", event.transform));
+            
+            svg.call(zoomBehavior);
+            
+            // Force Simulation setup
+            simulation = d3.forceSimulation()
+                .force("link", d3.forceLink().id(d => d.id).distance(150).strength(0.6))
+                .force("charge", d3.forceManyBody().strength(-300))
+                .force("center", d3.forceCenter(width / 2, height / 2).strength(0.05))
+                .force("collide", d3.forceCollide().radius(60).strength(0.8));
+
+            updateGraph();
+            centerGraph();
+        }
+
+        function updateGraph() {
+            const isDark = document.documentElement.classList.contains('dark');
+            const linkColor = isDark ? '#334155' : '#cbd5e1';
+            const nodeFill = isDark ? '#1e293b' : '#ffffff';
+            const textColor = isDark ? '#f1f5f9' : '#0f172a';
+
+            // Links
+            linkElements = g.selectAll(".link")
+                .data(links, d => `${d.source.id || d.source}-${d.target.id || d.target}`);
+            
+            linkElements.exit().remove();
+            
+            const linkEnter = linkElements.enter().append("line")
+                .attr("class", "link")
+                .attr("stroke", linkColor)
+                .attr("stroke-width", 2);
+            
+            linkElements = linkEnter.merge(linkElements);
+
+            // Nodes
+            nodeElements = g.selectAll(".node")
+                .data(nodes, d => d.id);
+            
+            nodeElements.exit().remove();
+            
+            const nodeEnter = nodeElements.enter().append("g")
+                .attr("class", "node")
+                .call(d3.drag()
+                    .on("start", dragstarted)
+                    .on("drag", dragged)
+                    .on("end", dragended))
+                .on("click", (event, d) => {
+                    event.stopPropagation();
+                    openSidePanel(d);
+                });
+
+            nodeEnter.append("circle")
+                .attr("r", 24)
+                .attr("fill", nodeFill)
+                .style("filter", "drop-shadow(0 4px 6px rgba(0,0,0,0.1))");
+            
+            // PDF Indicator icon inside circle
+            nodeEnter.append("text")
+                .attr("class", "icon")
+                .attr("text-anchor", "middle")
+                .attr("dy", "5")
+                .attr("fill", d => d.hasPdf ? "#6366f1" : "transparent")
+                .attr("font-family", "Phosphor")
+                .style("font-size", "18px")
+                .text("\ue238"); // file-pdf icon
+
+            nodeEnter.append("text")
+                .attr("class", "label")
+                .attr("dy", 45)
+                .attr("text-anchor", "middle")
+                .attr("fill", textColor)
+                .style("font-size", "14px");
+
+            nodeElements = nodeEnter.merge(nodeElements);
+            
+            // Update visual states
+            nodeElements.classed("locked", nodesLocked);
+            nodeElements.select("circle")
+                .attr("stroke", d => activeNode && d.id === activeNode.id ? "#6366f1" : "transparent")
+                .attr("stroke-width", d => activeNode && d.id === activeNode.id ? 4 : 2);
+            
+            nodeElements.select(".label").text(d => d.name);
+            nodeElements.select(".icon").attr("fill", d => d.hasPdf ? "#6366f1" : "transparent");
+
+            simulation.nodes(nodes).on("tick", ticked);
+            simulation.force("link").links(links);
+            
+            // Apply lock state to nodes
+            if (nodesLocked) {
+                nodes.forEach(n => {
+                    n.fx = n.x;
+                    n.fy = n.y;
+                });
+                simulation.alpha(0);
+            } else {
+                nodes.forEach(n => {
+                    n.fx = null;
+                    n.fy = null;
+                });
+                simulation.alpha(0.3).restart();
+            }
+            
+            // Reapply search highlights
+            updateGraphHighlight();
+        }
+
+        function ticked() {
+            linkElements
+                .attr("x1", d => d.source.x)
+                .attr("y1", d => d.source.y)
+                .attr("x2", d => d.target.x)
+                .attr("y2", d => d.target.y);
+            nodeElements
+                .attr("transform", d => `translate(${d.x},${d.y})`);
+        }
+
+        // Drag mechanics
+        function dragstarted(event, d) {
+            if (nodesLocked) return; // Prevent dragging when locked
+            if (!event.active) simulation.alphaTarget(0.3).restart();
+            d.fx = d.x; d.fy = d.y;
+        }
+        function dragged(event, d) {
+            if (nodesLocked) return; // Prevent dragging when locked
+            d.fx = event.x; d.fy = event.y;
+        }
+        function dragended(event, d) {
+            if (nodesLocked) return; // Prevent dragging when locked
+            if (!event.active) simulation.alphaTarget(0);
+            d.fx = null; d.fy = null;
+        }
+
+        function centerGraph() {
+            svg.transition().duration(750).call(zoomBehavior.transform, d3.zoomIdentity.translate(width/2, height/2).scale(0.8));
+        }
+
+        // Search state
+        let searchResults = [];
+        let currentResultIndex = 0;
+
+        function updateGraphHighlight() {
+            const searchInput = $('searchInput');
+            const term = searchInput.value.toLowerCase().trim();
+            g.selectAll(".node")
+                .select("circle")
+                .attr("stroke", d => {
+                    if (activeNode && d.id === activeNode.id) return "#6366f1";
+                    if (term && searchResults.some(s => s.id === d.id)) return "#10b981";
+                    return "transparent";
+                })
+                .attr("stroke-width", d => {
+                    if (term && (searchResults.some(s => s.id === d.id) || (activeNode && d.id === activeNode.id))) return 4;
+                    return 2;
+                });
+            
+            if (term && searchResults.length > 0) {
+                searchInput.placeholder = `Search notes... (${searchResults.length} result${searchResults.length !== 1 ? 's' : ''})`;
+            } else if (term && searchResults.length === 0) {
+                searchInput.placeholder = "Search notes... (0 results)";
+            } else {
+                searchInput.placeholder = "Search notes... (Press '/')";
+            }
+        }
+
+        function focusOnNode(node) {
+            const scale = 1.5;
+            svg.transition().duration(500).call(
+                zoomBehavior.transform,
+                d3.zoomIdentity.translate(width/2, height/2).scale(scale).translate(-node.x, -node.y)
+            );
+        }
+
+        // --- Side Panel & Node Management ---
+        async function openSidePanel(node) {
+            activeNode = node;
+            updateGraph(); // Highlight selected
+
+            sidePanel.classList.remove('w-0', 'opacity-0');
+            sidePanel.classList.add('w-[450px]', 'opacity-100');
+            
+            nodeTitleInput.value = node.name;
+            
+            // Handle PDF View
+            cleanupPdfUrl();
+            if (node.hasPdf && node.pdfId) {
+                uploadState.classList.add('hidden');
+                viewerState.classList.remove('hidden');
+                viewerState.classList.add('flex');
+                
+                try {
+                    const pdfBlob = await localforage.getItem(node.pdfId);
+                    if(pdfBlob) {
+                        pdfObjectUrl = URL.createObjectURL(pdfBlob);
+                        pdfIframe.src = pdfObjectUrl;
+                        $('pdfName').textContent = node.pdfName || 'Document.pdf';
+                    }
+                } catch(e) {
+                    console.error("Failed to load PDF", e);
+                }
+            } else {
+                viewerState.classList.add('hidden');
+                viewerState.classList.remove('flex');
+                uploadState.classList.remove('hidden');
+            }
+        }
+
+        function closeSidePanel() {
+            sidePanel.classList.add('w-0', 'opacity-0');
+            sidePanel.classList.remove('w-[450px]', 'opacity-100');
+            activeNode = null;
+            cleanupPdfUrl();
+            updateGraph(); // Remove highlight
+            updateGraphHighlight(); // Restore search highlights
+        }
+
+        function cleanupPdfUrl() {
+            if(pdfObjectUrl) {
+                URL.revokeObjectURL(pdfObjectUrl);
+                pdfObjectUrl = null;
+            }
+            pdfIframe.src = '';
+        }
+
+        // --- File Upload Handling ---
+        async function handleFileUpload(file) {
+            if (!file || file.type !== "application/pdf" || !activeNode) return;
+            
+            const pdfId = 'pdf_' + Date.now();
+            
+            // Store raw file blob in IndexedDB
+            await localforage.setItem(pdfId, file);
+            
+            // Update Node
+            activeNode.hasPdf = true;
+            activeNode.pdfId = pdfId;
+            activeNode.pdfName = file.name;
+            saveData();
+            updateGraph();
+            openSidePanel(activeNode); // Refresh view
+        }
+
+        // --- Event Listeners Setup ---
+        function setupEventListeners() {
+            // Background click closes panel
+            svg.on("click", closeSidePanel);
+            
+            // Theme
+            $('themeToggle').addEventListener('click', () => {
+                document.documentElement.classList.toggle('dark');
+                updateGraph(); // Redraw colors
+            });
+
+            // Lock Nodes Toggle
+            $('lockNodesBtn').addEventListener('click', () => {
+                nodesLocked = !nodesLocked;
+                const lockBtn = $('lockNodesBtn');
+                const lockText = $('lockBtnText');
+                
+                if (nodesLocked) {
+                    lockBtn.classList.remove('bg-brand-500', 'hover:bg-brand-600', 'text-white');
+                    lockBtn.classList.add('bg-slate-200', 'dark:bg-slate-700', 'hover:bg-slate-300', 'dark:hover:bg-slate-600', 'text-slate-700', 'dark:text-slate-200');
+                    lockText.textContent = 'Locked';
+                    
+                    // Lock all nodes in place
+                    nodes.forEach(n => {
+                        n.fx = n.x;
+                        n.fy = n.y;
+                    });
+                    simulation.alpha(0);
+                } else {
+                    lockBtn.classList.remove('bg-slate-200', 'dark:bg-slate-700', 'hover:bg-slate-300', 'dark:hover:bg-slate-600', 'text-slate-700', 'dark:text-slate-200');
+                    lockBtn.classList.add('bg-brand-500', 'hover:bg-brand-600', 'text-white');
+                    lockText.textContent = 'Unlocked';
+                    
+                    // Unlock all nodes to allow movement
+                    nodes.forEach(n => {
+                        n.fx = null;
+                        n.fy = null;
+                    });
+                    simulation.alpha(0.3).restart();
+                }
+            });
+
+            // Node Editing
+            nodeTitleInput.addEventListener('input', (e) => {
+                if(activeNode) {
+                    activeNode.name = e.target.value;
+                    updateGraph();
+                    updateGraphHighlight(); // Refresh search highlights
+                    saveData();
+                }
+            });
+
+            // Add Child
+            $('addChildBtn').addEventListener('click', () => {
+                if(!activeNode) return;
+                const newNode = { id: 'n_' + Date.now(), name: 'New Topic', hasPdf: false };
+                nodes.push(newNode);
+                links.push({ source: activeNode.id, target: newNode.id });
+                saveData();
+                updateGraph();
+                openSidePanel(newNode);
+            });
+
+            // Add Root
+            $('addRootBtn').addEventListener('click', () => {
+                const newNode = { id: 'n_' + Date.now(), name: 'New Root Topic', hasPdf: false };
+                nodes.push(newNode);
+                saveData();
+                updateGraph();
+                openSidePanel(newNode);
+            });
+
+            // Delete Node
+            $('deleteNodeBtn').addEventListener('click', async () => {
+                if(!activeNode || !confirm('Delete this note and all connected children?')) return;
+                
+                // Recursively find children to delete
+                const toDelete = new Set([activeNode.id]);
+                let size = 0;
+                while(size !== toDelete.size) {
+                    size = toDelete.size;
+                    links.forEach(l => {
+                        if(toDelete.has(l.source.id || l.source)) toDelete.add(l.target.id || l.target);
+                    });
+                }
+
+                // Cleanup DB PDFs
+                for (const id of toDelete) {
+                    const node = nodes.find(n => n.id === id);
+                    if(node && node.pdfId) await localforage.removeItem(node.pdfId);
+                }
+
+                nodes = nodes.filter(n => !toDelete.has(n.id));
+                links = links.filter(l => !toDelete.has(l.source.id || l.source) && !toDelete.has(l.target.id || l.target));
+                
+                if(nodes.length === 0) {
+                    nodes.push({ id: 'root', name: 'Master Plan', hasPdf: false }); // Prevent empty state break
+                }
+                
+                saveData();
+                closeSidePanel();
+            });
+
+            // Remove PDF
+            $('removePdfBtn').addEventListener('click', async () => {
+                if(!activeNode || !activeNode.pdfId) return;
+                await localforage.removeItem(activeNode.pdfId);
+                activeNode.hasPdf = false;
+                activeNode.pdfId = null;
+                activeNode.pdfName = null;
+                saveData();
+                updateGraph();
+                openSidePanel(activeNode);
+            });
+
+            // Zoom Controls
+            $('zoomIn').addEventListener('click', () => svg.transition().call(zoomBehavior.scaleBy, 1.3));
+            $('zoomOut').addEventListener('click', () => svg.transition().call(zoomBehavior.scaleBy, 0.7));
+            $('zoomFit').addEventListener('click', centerGraph);
+            $('closePanelBtn').addEventListener('click', closeSidePanel);
+
+            // Drag & Drop File Zones
+            dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('dragover'); });
+            dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+            dropZone.addEventListener('drop', e => {
+                e.preventDefault(); dropZone.classList.remove('dragover');
+                if(e.dataTransfer.files.length) handleFileUpload(e.dataTransfer.files[0]);
+            });
+            dropZone.addEventListener('click', () => fileInput.click());
+            fileInput.addEventListener('change', e => {
+                if(e.target.files.length) handleFileUpload(e.target.files[0]);
+            });
+
+            // Search Functionality
+            const searchInput = $('searchInput');
+
+            searchInput.addEventListener('input', (e) => {
+                const term = e.target.value.toLowerCase().trim();
+                currentResultIndex = 0;
+                
+                if (!term) {
+                    searchResults = [];
+                    updateGraphHighlight();
+                    return;
+                }
+
+                searchResults = nodes.filter(d => d.name.toLowerCase().includes(term));
+                
+                if (searchResults.length > 0) {
+                    updateGraphHighlight();
+                    const firstResult = searchResults[0];
+                    const resultNode = g.selectAll(".node").data().find(d => d.id === firstResult.id);
+                    if (resultNode) {
+                        focusOnNode(resultNode);
+                    }
+                } else {
+                    updateGraphHighlight();
+                }
+            });
+
+            // Keyboard navigation for search results
+            searchInput.addEventListener('keydown', (e) => {
+                if (searchResults.length === 0) return;
+                
+                if (e.key === 'ArrowDown') {
+                    e.preventDefault();
+                    currentResultIndex = (currentResultIndex + 1) % searchResults.length;
+                    focusOnNode(searchResults[currentResultIndex]);
+                } else if (e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    currentResultIndex = (currentResultIndex - 1 + searchResults.length) % searchResults.length;
+                    focusOnNode(searchResults[currentResultIndex]);
+                } else if (e.key === 'Enter') {
+                    e.preventDefault();
+                    if (searchResults.length > 0) {
+                        openSidePanel(searchResults[currentResultIndex]);
+                    }
+                }
+            });
+        }
+
+        // --- Utils & Shortcuts ---
+        function setupTheme() {
+            if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+                document.documentElement.classList.add('dark');
+            }
+        }
+
+        function setupKeyboardShortcuts() {
+            document.addEventListener('keydown', e => {
+                // Focus search on '/'
+                if (e.key === '/' && document.activeElement.tagName !== 'INPUT') {
+                    e.preventDefault();
+                    $('searchInput').focus();
+                }
+                // Close panel on Escape
+                if (e.key === 'Escape' && activeNode) {
+                    closeSidePanel();
+                }
+            });
+        }
+
+        // Boot
+        window.addEventListener('DOMContentLoaded', init);
+    </script>
+</body>
+</html>
